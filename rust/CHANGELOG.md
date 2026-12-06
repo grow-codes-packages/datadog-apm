@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/grow-codes-packages/datadog-apm/compare/rust-v0.2.0...rust-v0.2.1) (2026-12-06)
+
+
+### Dependencies
+
+* **rust:** Bump url from 2.5.8 to 2.5.9 in /rust in the rust group across 1 directory ([#25](https://github.com/grow-codes-packages/datadog-apm/issues/25)) ([d06373c](https://github.com/grow-codes-packages/datadog-apm/commit/d06373cac337b663cbfed6387ac19929582f8bc2))
+
 ## [0.2.0](https://github.com/grow-codes-packages/datadog-apm/compare/rust-v0.1.1...rust-v0.2.0) (2026-11-20)
 
 
