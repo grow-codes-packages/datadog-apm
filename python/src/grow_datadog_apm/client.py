@@ -8,6 +8,7 @@ the SaaS spans query API (:attr:`DatadogApmClient.spans`).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import threading
 import time
@@ -75,6 +76,7 @@ class AgentInfo:
 _INFO = Request("GET", "/info", operation="agent_info")
 _HEALTH = Request("GET", "/info", operation="health", max_retries=0)
 _PING = Request("GET", "/info", operation="ping")
+_INIT_TRACING = "datadog-apm.init_tracing"
 
 
 def _info_from_response(resp: Response) -> AgentInfo:
@@ -213,13 +215,24 @@ class DatadogApmClient:
     ) -> DatadogTracingHandle:
         """:func:`~grow_datadog_apm.init_tracing` with this client's configuration as the
         defaults (Agent host, OTLP endpoint and protocol, service/env/version, tags).
-        :meth:`close` shuts the handle down."""
+        :meth:`close` shuts the handle down. :class:`CancelledError` once the client is closed
+        (SPEC 2.4: never ``CONFIG``, nothing is started)."""
+        self._ensure_open(_INIT_TRACING)
         handle = init_tracing(
             config, apm_config=self.config, span_processors=span_processors, **fields
         )
         with self._lock:
-            self._handles.append(handle)
-        return handle
+            if not self._closed:
+                self._handles.append(handle)
+                return handle
+        # close() ran while the handle started: stop it instead of handing out a leaked handle.
+        with contextlib.suppress(Exception):
+            handle.shutdown()
+        raise CancelledError(f"{_INIT_TRACING}: client is closed")
+
+    def _ensure_open(self, operation: str) -> None:
+        if self._closed:
+            raise CancelledError(f"{operation}: client is closed")
 
     def _take(self) -> tuple[list[DatadogTracingHandle], Any] | None:
         with self._lock:
@@ -338,6 +351,8 @@ class AsyncDatadogApmClient:
         **fields: Any,
     ) -> DatadogTracingHandle:
         """See :meth:`DatadogApmClient.init_tracing` (no I/O, so not a coroutine)."""
+        if self._closed:
+            raise CancelledError(f"{_INIT_TRACING}: client is closed")
         handle = init_tracing(
             config, apm_config=self.config, span_processors=span_processors, **fields
         )
