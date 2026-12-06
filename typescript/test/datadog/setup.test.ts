@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { OTLPTraceExporter as OtlpGrpcExporter } from "@opentelemetry/exporter-trace-otlp-grpc";
 import { OTLPTraceExporter as OtlpHttpExporter } from "@opentelemetry/exporter-trace-otlp-proto";
 import { SpanStatusCode, context, propagation, trace } from "@opentelemetry/api";
-import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace-base";
+import { InMemorySpanExporter, SimpleSpanProcessor } from "@opentelemetry/sdk-trace";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import {
   ATTR_ERROR_MESSAGE,
@@ -77,7 +77,7 @@ describe("initTracing", () => {
             DD_VERSION: "2.0.0",
             DD_TAGS: "team:sdk",
           },
-          spanProcessors: [new SimpleSpanProcessor(memory)],
+          spanProcessors: [new SimpleSpanProcessor({ exporter: memory })],
         },
       ),
     );
@@ -165,7 +165,7 @@ describe("initTracing", () => {
     const h = track(
       initTracing(
         { serviceName: "links", setGlobal: false, ...noExport() },
-        { env: false, spanProcessors: [new SimpleSpanProcessor(memory)] },
+        { env: false, spanProcessors: [new SimpleSpanProcessor({ exporter: memory })] },
       ),
     );
     const ctx = extractHeaders(
@@ -302,7 +302,7 @@ describe("span helpers and log correlation", () => {
     track(
       initTracing(
         { serviceName: "helpers", serviceVersion: "1.2.3", environment: "ci", ...noExport() },
-        { env: false, spanProcessors: [new SimpleSpanProcessor(memory)] },
+        { env: false, spanProcessors: [new SimpleSpanProcessor({ exporter: memory })] },
       ),
     );
     expect(datadogLogFields()).toEqual({

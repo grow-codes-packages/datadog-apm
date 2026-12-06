@@ -4,7 +4,7 @@
 // Datadog Error Tracking reads.
 
 import { SpanStatusCode, trace, type Span as OtelSpan } from "@opentelemetry/api";
-import type { Span as SdkSpan, SpanProcessor } from "@opentelemetry/sdk-trace-base";
+import type { Span as SdkSpan, SpanProcessor } from "@opentelemetry/sdk-trace";
 import {
   recordException as recordExceptionEvent,
   setError as setErrorStatus,
