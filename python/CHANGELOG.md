@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/grow-codes-packages/datadog-apm/compare/python-v0.2.0...python-v0.3.0) (2026-12-06)
+
+
+### Features
+
+* **python:** tracing and log-client factories on a closed client raise CANCELLED ([#29](https://github.com/grow-codes-packages/datadog-apm/issues/29)) ([1650ede](https://github.com/grow-codes-packages/datadog-apm/commit/1650ede93fc7d9594bedf7422651972e0d21828f))
+
 ## [0.2.0](https://github.com/grow-codes-packages/datadog-apm/compare/python-v0.1.1...python-v0.2.0) (2026-11-20)
 
 
