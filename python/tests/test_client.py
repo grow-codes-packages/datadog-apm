@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 import grow_datadog_apm as sdk
+import grow_datadog_apm.client as client_module
 from _support import (
     MockServer,
     Reply,
@@ -22,6 +23,8 @@ from _support import (
 API_KEY = "client-api-key-789"
 APP_KEY = "client-app-key-456"
 INFO = fixture_body("health.info.ok.json")
+
+_CLOSED_TRACING = r"^datadog-apm\.init_tracing: client is closed"
 
 
 def client(url: str, **kw: Any) -> sdk.DatadogApmClient:
@@ -165,6 +168,29 @@ def test_close_shuts_down_tracing_and_spans(server: MockServer) -> None:
     c.close()
     with pytest.raises(sdk.CancelledError):
         spans.ping()
+    # SPEC 2.4: init_tracing on a closed client fails with CANCELLED and starts nothing.
+    with pytest.raises(sdk.CancelledError, match=_CLOSED_TRACING):
+        c.init_tracing(set_global=False)
+    assert c._handles == []
+
+
+def test_init_tracing_racing_close_shuts_the_new_handle_down(
+    server: MockServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    c = client(server.url, service_name="svc")
+    started: list[Any] = []
+    real = client_module.init_tracing
+
+    def init_then_close(*args: Any, **kwargs: Any) -> Any:
+        handle = real(*args, **kwargs)
+        started.append(handle)
+        c.close()  # close() wins the race while the handle starts
+        return handle
+
+    monkeypatch.setattr(client_module, "init_tracing", init_then_close)
+    with pytest.raises(sdk.CancelledError, match=_CLOSED_TRACING):
+        c.init_tracing(set_global=False)
+    assert started[0].is_shut_down and c._handles == []
 
 
 def test_spans_needs_both_keys(server: MockServer) -> None:
@@ -208,6 +234,9 @@ async def test_async_client(server: MockServer, monkeypatch: pytest.MonkeyPatch)
         await c.health()
     with pytest.raises(sdk.CancelledError):
         await spans.ping()
+    with pytest.raises(sdk.CancelledError, match=_CLOSED_TRACING):
+        c.init_tracing(set_global=False)
+    assert c._handles == []
     env = {sdk.ENV_PREFIX + "URL": server.url}
     c2 = sdk.AsyncDatadogApmClient.from_env(env)
     server.enqueue("/info", Reply(200, {}))
