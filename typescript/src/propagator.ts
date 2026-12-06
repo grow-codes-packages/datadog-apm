@@ -14,7 +14,7 @@ import {
   type TextMapPropagator,
   type TextMapSetter,
 } from "@opentelemetry/api";
-import type { Span as SdkSpan, SpanProcessor } from "@opentelemetry/sdk-trace-base";
+import type { Span as SdkSpan, SpanProcessor } from "@opentelemetry/sdk-trace";
 import { fromDatadogSpanId, fromDatadogTraceId, toDatadogSpanId, toDatadogTraceId } from "./ids.js";
 
 /** `x-datadog-trace-id`: low 64 bits of the trace id, unsigned decimal. */
