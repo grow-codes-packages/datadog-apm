@@ -633,6 +633,7 @@ impl DatadogSpansQuery {
         to: &str,
         cursor: Option<&str>,
     ) -> Result<DatadogSpansPage> {
+        self.inner.transport.ensure_open("searchSpans")?;
         let limit = opts.limit.unwrap_or(10);
         if !(1..=MAX_SPANS_PAGE).contains(&limit) {
             return Err(Error::config(
@@ -766,6 +767,7 @@ impl DatadogSpansQuery {
         group_by: &[SpanGroupBy],
         opts: &AggregateSpansOptions,
     ) -> Result<SpanAggregateResult> {
+        self.inner.transport.ensure_open("aggregateSpans")?;
         if compute.is_empty() {
             return Err(Error::config("aggregateSpans: compute must not be empty"));
         }
@@ -828,6 +830,7 @@ impl DatadogSpansQuery {
         trace_id: &str,
         opts: &GetTraceOptions,
     ) -> Result<Option<Trace>> {
+        self.inner.transport.ensure_open("getTrace")?;
         let id = normalize_trace_id(trace_id)?;
         if opts.preview {
             return self.get_trace_preview(&id).await;
@@ -1055,6 +1058,7 @@ impl TraceQueryClient for DatadogSpansQuery {
 
     /// `UNSUPPORTED`: Datadog's public API offers no service dependency graph.
     async fn get_dependencies(&self, _opts: DependencyOptions) -> Result<Vec<DependencyLink>> {
+        self.inner.transport.ensure_open("traces.getDependencies")?;
         Err(Error::unsupported(
             "traces.getDependencies: the Datadog public API has no service dependency endpoint",
         ))
@@ -1064,6 +1068,7 @@ impl TraceQueryClient for DatadogSpansQuery {
     /// [`WaitForTraceOptions`] becomes [`DATADOG_WAIT_INTERVAL`] (2 s; Datadog allows 50
     /// searches per minute).
     async fn wait_for_trace(&self, trace_id: &str, opts: WaitForTraceOptions) -> Result<Trace> {
+        self.inner.transport.ensure_open("traces.waitForTrace")?;
         let mut opts = opts;
         if opts.interval == WaitForTraceOptions::default().interval || opts.interval.is_zero() {
             opts.interval = DATADOG_WAIT_INTERVAL;

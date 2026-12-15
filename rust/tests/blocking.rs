@@ -55,6 +55,29 @@ fn blocking_client() {
     c.close();
     c.close();
     assert_eq!(c.ping().unwrap_err().code(), ErrorCode::Cancelled);
+    assert_eq!(c.health().unwrap_err().code(), ErrorCode::Cancelled);
+    assert_eq!(c.server_version().unwrap_err().code(), ErrorCode::Cancelled);
+    assert_eq!(c.agent_info().unwrap_err().code(), ErrorCode::Cancelled);
+    let spans_err = c.async_client().spans().unwrap_err();
+    assert_eq!(spans_err.code(), ErrorCode::Cancelled);
+    assert!(spans_err.message().contains("spans"), "{spans_err}");
+    assert!(
+        spans_err.message().contains("client is closed"),
+        "{spans_err}"
+    );
+    let tracing_err = c
+        .async_client()
+        .init_tracing(sdk::tracing::TracingConfig::new("svc"))
+        .unwrap_err();
+    assert_eq!(tracing_err.code(), ErrorCode::Cancelled);
+    assert!(
+        tracing_err.message().contains("initTracing"),
+        "{tracing_err}"
+    );
+    assert!(
+        tracing_err.message().contains("client is closed"),
+        "{tracing_err}"
+    );
     let _ = Client::from_env();
     let bad = Config::builder()
         .ca_cert_path("/nonexistent")

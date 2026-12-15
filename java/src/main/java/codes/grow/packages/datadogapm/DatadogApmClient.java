@@ -106,14 +106,46 @@ public final class DatadogApmClient implements AutoCloseable {
     return transport;
   }
 
+  private void ensureOpen(String operation) {
+    if (closed.get()) {
+      throw closedError(operation);
+    }
+  }
+
+  private static CancelledException closedError(String operation) {
+    return new CancelledException(operation + ": client is closed");
+  }
+
+  private static void closeQuietly(AutoCloseable resource) {
+    try {
+      resource.close();
+    } catch (Exception ignored) {
+      // best effort: close must not throw
+    }
+  }
+
   /**
-   * Registers a resource closed with the client.
+   * Registers a resource closed with the client. If the client is already closed, closes {@code
+   * resource} and throws {@link CancelledException}.
    *
    * @param resource the resource
+   * @throws CancelledException when the client is closed
    */
   public void register(AutoCloseable resource) {
+    register(resource, "register");
+  }
+
+  private void register(AutoCloseable resource, String operation) {
+    boolean alreadyClosed;
     synchronized (resources) {
-      resources.add(resource);
+      alreadyClosed = closed.get();
+      if (!alreadyClosed) {
+        resources.add(resource);
+      }
+    }
+    if (alreadyClosed) {
+      closeQuietly(resource);
+      throw closedError(operation);
     }
   }
 
@@ -121,12 +153,15 @@ public final class DatadogApmClient implements AutoCloseable {
    * The SaaS spans query API (created on first use, closed by {@link #close()}).
    *
    * @return query client
+   * @throws CancelledException when the client is closed
    * @throws ConfigException when {@code apiKey} or {@code appKey} is missing
    */
   public synchronized DatadogSpansQuery spans() {
+    ensureOpen("spans");
     if (spans == null) {
-      spans = DatadogSpansQuery.create(config);
-      register(spans);
+      DatadogSpansQuery created = DatadogSpansQuery.create(config);
+      register(created, "spans");
+      spans = created;
     }
     return spans;
   }
@@ -295,10 +330,12 @@ public final class DatadogApmClient implements AutoCloseable {
    *
    * @param tracing tracing config
    * @return handle
+   * @throws CancelledException when the client is closed
    */
   public DatadogTracingHandle initTracing(TracingConfig tracing) {
+    ensureOpen("initTracing");
     DatadogTracingHandle h = DatadogTracing.initTracing(tracing, config);
-    register(h);
+    register(h, "initTracing");
     return h;
   }
 
@@ -307,9 +344,11 @@ public final class DatadogApmClient implements AutoCloseable {
    * ({@link DatadogTracing#tracingConfig(DatadogApmConfig)}).
    *
    * @return handle
+   * @throws CancelledException when the client is closed
    * @throws ConfigException when the configuration has no service name
    */
   public DatadogTracingHandle initTracing() {
+    ensureOpen("initTracing");
     return initTracing(DatadogTracing.tracingConfig(config).build());
   }
 
@@ -328,20 +367,16 @@ public final class DatadogApmClient implements AutoCloseable {
    */
   @Override
   public void close() {
-    if (!closed.compareAndSet(false, true)) {
-      return;
-    }
     List<AutoCloseable> copy;
     synchronized (resources) {
+      if (!closed.compareAndSet(false, true)) {
+        return;
+      }
       copy = new ArrayList<>(resources);
       resources.clear();
     }
     for (AutoCloseable r : copy) {
-      try {
-        r.close();
-      } catch (Exception ignored) {
-        // best effort: close must not throw
-      }
+      closeQuietly(r);
     }
     transport.close();
   }

@@ -44,8 +44,14 @@ type Client struct {
 	mu      sync.Mutex
 	handles []*DatadogTracingHandle
 	spans   *DatadogSpansQuery
+	closed  bool
+
 	closeMu sync.Mutex
 	done    bool
+}
+
+func closedClientError(operation string) *Error {
+	return &Error{Code: ErrorCodeCancelled, Message: operation + ": client is closed"}
 }
 
 // NewClient validates cfg and returns a client.
@@ -76,10 +82,14 @@ func NewClientFromEnv() (*Client, error) {
 func (c *Client) Config() Config { return c.cfg }
 
 // Spans returns the SaaS spans query API (created on first use, closed by
-// Close). It is a CONFIG error when APIKey or AppKey is missing.
+// Close). It is a CONFIG error when APIKey or AppKey is missing, and CANCELLED
+// after Close.
 func (c *Client) Spans() (*DatadogSpansQuery, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.closed {
+		return nil, closedClientError("spans")
+	}
 	if c.spans == nil {
 		q, err := NewDatadogSpansQuery(c.cfg)
 		if err != nil {
@@ -177,6 +187,12 @@ func (c *Client) InitTracing(ctx context.Context, cfg TracingConfig) (*DatadogTr
 // InitTracingWithOptions is InitTracing with extra span processors (the Config
 // and Env options are replaced by the client's configuration).
 func (c *Client) InitTracingWithOptions(ctx context.Context, cfg TracingConfig, opts InitTracingOptions) (*DatadogTracingHandle, error) {
+	c.mu.Lock()
+	closed := c.closed
+	c.mu.Unlock()
+	if closed {
+		return nil, closedClientError("initTracing")
+	}
 	apm := c.cfg
 	opts.Config = &apm
 	opts.Env = nil
@@ -184,10 +200,24 @@ func (c *Client) InitTracingWithOptions(ctx context.Context, cfg TracingConfig, 
 	if err != nil {
 		return nil, err
 	}
+	if err := c.registerHandle(h); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+func (c *Client) registerHandle(h *DatadogTracingHandle) error {
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), c.cfg.TotalTimeout)
+		defer cancel()
+		_ = h.Shutdown(shutdownCtx)
+		return closedClientError("initTracing")
+	}
 	c.handles = append(c.handles, h)
 	c.mu.Unlock()
-	return h, nil
+	return nil
 }
 
 // Close flushes and shuts down every tracing handle started with InitTracing,
@@ -201,9 +231,15 @@ func (c *Client) Close() error {
 	}
 	c.done = true
 	c.mu.Lock()
+	c.closed = true
 	handles, spans := c.handles, c.spans
 	c.handles = nil
+	c.spans = nil
 	c.mu.Unlock()
+	c.transport.close()
+	if spans != nil {
+		_ = spans.Close()
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), c.cfg.TotalTimeout)
 	defer cancel()
 	var errs []error
@@ -212,9 +248,5 @@ func (c *Client) Close() error {
 			errs = append(errs, err)
 		}
 	}
-	if spans != nil {
-		_ = spans.Close()
-	}
-	c.transport.close()
 	return errors.Join(errs...)
 }

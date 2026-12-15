@@ -4,7 +4,6 @@
 
 import {
   AuthenticationError,
-  CancelledError,
   ConfigError,
   HttpTransport,
   PermissionDeniedError,
@@ -341,7 +340,7 @@ export class DatadogSpansQuery extends BaseTraceQueryClient {
     const policy = this.config.retry;
     const deadline = this.#now() + this.config.totalTimeoutMs;
     const operation = options.operation ?? options.path;
-    if (this.#transport.closed) throw new CancelledError(`${operation}: client is closed`);
+    this.#transport.ensureOpen(operation);
     for (let retry = 0; ; retry++) {
       const res = await this.#transport.request<T>({
         ...options,
@@ -399,6 +398,7 @@ export class DatadogSpansQuery extends BaseTraceQueryClient {
     to: string,
     cursor: string | undefined,
   ): Promise<DatadogSpansPage> {
+    this.#transport.ensureOpen("searchSpans");
     const res = await this.#call<SearchResponse | undefined>({
       method: "POST",
       path: "/api/v2/spans/events/search",
@@ -471,6 +471,7 @@ export class DatadogSpansQuery extends BaseTraceQueryClient {
     groupBy: SpanGroupBy[] = [],
     opts: AggregateSpansOptions = {},
   ): Promise<SpanAggregateResult> {
+    this.#transport.ensureOpen("aggregateSpans");
     if (compute.length === 0) throw new ConfigError("aggregateSpans: compute must not be empty");
     const { from, to } = this.#window(opts.from, opts.to, DEFAULT_WINDOW_MS);
     const attributes: Record<string, unknown> = {
@@ -509,6 +510,7 @@ export class DatadogSpansQuery extends BaseTraceQueryClient {
    * `null` when nothing is found.
    */
   async getTrace(traceId: string, opts: GetTraceOptions = {}): Promise<Trace | null> {
+    this.#transport.ensureOpen("getTrace");
     const id = normalizeTraceId(traceId);
     if (opts.preview === true) return this.#getTracePreview(id, opts);
     const { from, to } = this.#window(opts.from, opts.to, TRACE_WINDOW_MS);
@@ -564,6 +566,7 @@ export class DatadogSpansQuery extends BaseTraceQueryClient {
    * `aggregateSpans` grouped by `resource_name` (up to 1000).
    */
   async listOperations(service: string, opts: QueryCallOptions = {}): Promise<string[]> {
+    this.#transport.ensureOpen("listOperations");
     const now = this.#now();
     const result = await this.aggregateSpans(
       [{ aggregation: "count" }],
@@ -597,6 +600,7 @@ export class DatadogSpansQuery extends BaseTraceQueryClient {
     query: TraceSearchQuery,
     opts: QueryCallOptions = {},
   ): Promise<TraceSummary[]> {
+    this.#transport.ensureOpen("searchTraces");
     const limit = query.limit ?? 20;
     const { from, to } = this.#window(query.start, query.end, DEFAULT_WINDOW_MS);
     const traces = new Map<string, Span[]>();
@@ -647,7 +651,8 @@ export class DatadogSpansQuery extends BaseTraceQueryClient {
    * 2 s because Datadog allows 50 searches per minute). Throws `TimeoutError` when it does not
    * appear in time.
    */
-  override waitForTrace(traceId: string, opts: WaitForTraceOptions = {}): Promise<Trace> {
+  override async waitForTrace(traceId: string, opts: WaitForTraceOptions = {}): Promise<Trace> {
+    this.#transport.ensureOpen("waitForTrace");
     return waitForTrace(this, traceId, { intervalMs: DATADOG_WAIT_INTERVAL_MS, ...opts });
   }
 

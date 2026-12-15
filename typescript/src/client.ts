@@ -84,9 +84,11 @@ export class DatadogApmClient {
 
   /**
    * The SaaS spans query API (created on first use, closed by {@link close}). Throws
-   * `ConfigError` when `apiKey` or `appKey` is missing.
+   * `CancelledError` once the client is closed and `ConfigError` when `apiKey` or `appKey` is
+   * missing.
    */
   get spans(): DatadogSpansQuery {
+    this.#ensureOpen("spans");
     this.#spans ??= new DatadogSpansQuery(this.config, this.#internals);
     return this.#spans;
   }
@@ -139,11 +141,13 @@ export class DatadogApmClient {
   /**
    * {@link initTracing} with this client's configuration as the defaults (Agent host, OTLP
    * endpoint and protocol, service/env/version, tags). {@link close} shuts the handle down.
+   * Throws `CancelledError` once the client is closed.
    */
   initTracing(
     config: DatadogTracingConfig = {},
     options: Omit<DatadogInitTracingOptions, "config" | "env"> = {},
   ): DatadogTracingHandle {
+    this.#ensureOpen("initTracing");
     const handle = initTracing(config, { ...options, config: this.config });
     this.#handles.add(handle);
     return handle;
@@ -151,7 +155,9 @@ export class DatadogApmClient {
 
   /** Calls on a closed client fail with `CancelledError` (same rule in every language). */
   #ensureOpen(operation: string): void {
-    if (this.#transport.closed) throw new CancelledError(`${operation}: client is closed`);
+    if (this.#closed !== undefined || this.#transport.closed) {
+      throw new CancelledError(`${operation}: client is closed`);
+    }
   }
 
   /**

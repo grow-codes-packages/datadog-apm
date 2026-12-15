@@ -25,6 +25,7 @@ APP_KEY = "client-app-key-456"
 INFO = fixture_body("health.info.ok.json")
 
 _CLOSED_TRACING = r"^datadog-apm\.init_tracing: client is closed"
+_CLOSED_SPANS = r"^datadog-apm\.spans: client is closed"
 
 
 def client(url: str, **kw: Any) -> sdk.DatadogApmClient:
@@ -168,10 +169,44 @@ def test_close_shuts_down_tracing_and_spans(server: MockServer) -> None:
     c.close()
     with pytest.raises(sdk.CancelledError):
         spans.ping()
-    # SPEC 2.4: init_tracing on a closed client fails with CANCELLED and starts nothing.
+    # SPEC 2.4: init_tracing and spans on a closed client fail with CANCELLED and start nothing.
     with pytest.raises(sdk.CancelledError, match=_CLOSED_TRACING):
         c.init_tracing(set_global=False)
     assert c._handles == []
+    with pytest.raises(sdk.CancelledError, match=_CLOSED_SPANS):
+        _ = c.spans
+    assert c._spans is None
+
+
+def test_spans_on_closed_client_fails_with_cancelled_and_constructs_nothing(
+    server: MockServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    constructed: list[Any] = []
+
+    def fail_if_called(*args: Any, **kwargs: Any) -> Any:
+        constructed.append((args, kwargs))
+        raise AssertionError("DatadogSpansQuery must not be constructed on a closed client")
+
+    monkeypatch.setattr(client_module, "DatadogSpansQuery", fail_if_called)
+
+    # Configured keys, spans never accessed before close: never constructs/leaks a transport.
+    c_with_keys = client(server.url, api_key=API_KEY, app_key=APP_KEY)
+    c_with_keys.close()
+    with pytest.raises(sdk.CancelledError, match=_CLOSED_SPANS) as info:
+        _ = c_with_keys.spans
+    assert info.value.code is sdk.ErrorCode.CANCELLED
+    assert not info.value.retryable
+    assert c_with_keys._spans is None
+
+    # Missing keys: closed check precedes ConfigError.
+    c_no_keys = client(server.url)
+    c_no_keys.close()
+    with pytest.raises(sdk.CancelledError, match=_CLOSED_SPANS) as info_no_keys:
+        _ = c_no_keys.spans
+    assert info_no_keys.value.code is sdk.ErrorCode.CANCELLED
+    assert not info_no_keys.value.retryable
+    assert c_no_keys._spans is None
+    assert constructed == []
 
 
 def test_init_tracing_racing_close_shuts_the_new_handle_down(
@@ -237,6 +272,9 @@ async def test_async_client(server: MockServer, monkeypatch: pytest.MonkeyPatch)
     with pytest.raises(sdk.CancelledError, match=_CLOSED_TRACING):
         c.init_tracing(set_global=False)
     assert c._handles == []
+    with pytest.raises(sdk.CancelledError, match=_CLOSED_SPANS):
+        _ = c.spans
+    assert c._spans is None
     env = {sdk.ENV_PREFIX + "URL": server.url}
     c2 = sdk.AsyncDatadogApmClient.from_env(env)
     server.enqueue("/info", Reply(200, {}))
@@ -249,6 +287,37 @@ async def test_async_client(server: MockServer, monkeypatch: pytest.MonkeyPatch)
     c3 = sdk.AsyncDatadogApmClient()
     assert c3.config.url == server.url
     await c3.aclose()
+
+
+async def test_async_spans_on_closed_client_fails_with_cancelled_and_constructs_nothing(
+    server: MockServer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    constructed: list[Any] = []
+
+    def fail_if_called(*args: Any, **kwargs: Any) -> Any:
+        constructed.append((args, kwargs))
+        raise AssertionError("AsyncDatadogSpansQuery must not be constructed on a closed client")
+
+    monkeypatch.setattr(client_module, "AsyncDatadogSpansQuery", fail_if_called)
+
+    # Configured keys, spans never accessed before aclose: never constructs/leaks a transport.
+    c_with_keys = aclient(server.url, api_key=API_KEY, app_key=APP_KEY)
+    await c_with_keys.aclose()
+    with pytest.raises(sdk.CancelledError, match=_CLOSED_SPANS) as info:
+        _ = c_with_keys.spans
+    assert info.value.code is sdk.ErrorCode.CANCELLED
+    assert not info.value.retryable
+    assert c_with_keys._spans is None
+
+    # Missing keys: closed check precedes ConfigError.
+    c_no_keys = aclient(server.url)
+    await c_no_keys.aclose()
+    with pytest.raises(sdk.CancelledError, match=_CLOSED_SPANS) as info_no_keys:
+        _ = c_no_keys.spans
+    assert info_no_keys.value.code is sdk.ErrorCode.CANCELLED
+    assert not info_no_keys.value.retryable
+    assert c_no_keys._spans is None
+    assert constructed == []
 
 
 async def test_async_health_unreachable() -> None:

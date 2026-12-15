@@ -110,13 +110,19 @@ impl DatadogApmClient {
     }
 
     /// The SaaS spans query API (created on first use, closed by [`close`](Self::close)).
-    /// `CONFIG` error when the API key or the application key is missing.
+    /// `CONFIG` error when the API key or the application key is missing; `CANCELLED` once
+    /// [`close`](Self::close) was called.
     pub fn spans(&self) -> Result<DatadogSpansQuery> {
         let mut guard = self.inner.spans.lock().unwrap_or_else(|e| e.into_inner());
+        self.inner.transport.ensure_open("spans")?;
         if let Some(q) = guard.as_ref() {
             return Ok(q.clone());
         }
         let q = DatadogSpansQuery::new(self.inner.config.clone())?;
+        if self.is_closed() {
+            q.close();
+            return Err(Error::cancelled("spans: client is closed"));
+        }
         *guard = Some(q.clone());
         Ok(q)
     }
@@ -193,8 +199,9 @@ impl DatadogApmClient {
 
     /// [`init_tracing`](crate::init_tracing) with this client's configuration as the defaults
     /// (Agent host, OTLP endpoint and protocol, service/env/version, tags).
-    /// [`close`](Self::close) shuts the handle down.
+    /// [`close`](Self::close) shuts the handle down; calls after `close` fail with `CANCELLED`.
     pub fn init_tracing(&self, config: TracingConfig) -> Result<DatadogTracingHandle> {
+        self.inner.transport.ensure_open("initTracing")?;
         let handle = init_tracing_with_options(
             config,
             InitTracingOptions {
@@ -202,11 +209,17 @@ impl DatadogApmClient {
                 ..Default::default()
             },
         )?;
-        self.inner
-            .handles
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .push(handle.clone());
+        let mut handles = self.inner.handles.lock().unwrap_or_else(|e| e.into_inner());
+        if self.is_closed() {
+            drop(handles);
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    let _ = handle.shutdown().await;
+                });
+            }
+            return Err(Error::cancelled("initTracing: client is closed"));
+        }
+        handles.push(handle.clone());
         Ok(handle)
     }
 
@@ -214,6 +227,7 @@ impl DatadogApmClient {
     /// [`init_tracing`](Self::init_tracing), runs the `on_close` work, closes the query API and
     /// the transport. Idempotent.
     pub async fn close(&self) {
+        self.inner.transport.close();
         let handles: Vec<_> =
             std::mem::take(&mut *self.inner.handles.lock().unwrap_or_else(|e| e.into_inner()));
         for h in handles {
@@ -225,11 +239,10 @@ impl DatadogApmClient {
             .spans
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
+            .take()
         {
             q.close();
         }
-        self.inner.transport.close();
     }
 
     /// Whether [`DatadogApmClient::close`] was called.

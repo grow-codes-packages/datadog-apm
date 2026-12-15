@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import codes.grow.packages.datadogapm.core.CancelledException;
 import codes.grow.packages.datadogapm.core.ConfigException;
 import codes.grow.packages.datadogapm.core.EnvReader;
+import codes.grow.packages.datadogapm.core.ErrorCode;
 import codes.grow.packages.datadogapm.core.HealthStatus;
 import codes.grow.packages.datadogapm.core.Hooks;
 import codes.grow.packages.datadogapm.core.Logger;
@@ -16,6 +17,7 @@ import codes.grow.packages.datadogapm.core.TlsOptions;
 import codes.grow.packages.datadogapm.core.UnavailableException;
 import codes.grow.packages.datadogapm.core.UnsupportedException;
 import codes.grow.packages.datadogapm.tracing.TracingConfig;
+import io.opentelemetry.api.GlobalOpenTelemetry;
 import java.net.ServerSocket;
 import java.time.Duration;
 import java.util.Map;
@@ -145,6 +147,128 @@ class DatadogApmClientTest {
     assertThat(h.isShutdown()).isTrue();
     assertThatThrownBy(c::ping).isInstanceOf(CancelledException.class);
     assertThatThrownBy(c::health).isInstanceOf(CancelledException.class);
+    assertThatThrownBy(c::spans)
+        .isInstanceOf(CancelledException.class)
+        .hasMessage("spans: client is closed")
+        .satisfies(
+            e -> {
+              CancelledException ce = (CancelledException) e;
+              assertThat(ce.code()).isEqualTo(ErrorCode.CANCELLED);
+              assertThat(ce.retryable()).isFalse();
+            });
+    assertThatThrownBy(c::initTracing)
+        .isInstanceOf(CancelledException.class)
+        .hasMessage("initTracing: client is closed");
+    assertThatThrownBy(() -> c.initTracing(TracingConfig.builder("svc").setGlobal(false).build()))
+        .isInstanceOf(CancelledException.class)
+        .hasMessage("initTracing: client is closed");
+  }
+
+  @Test
+  void closedClientRejectsFactoriesBeforeValidationAndClosesLateResources() {
+    GlobalOpenTelemetry.resetForTest();
+    DatadogLogCorrelation.setDatadogLogDefaults("before-close", "test", "0.1");
+    try {
+      // Closed client with missing serviceName and missing API/app keys:
+      // CANCELLED must take precedence over ConfigException.
+      DatadogApmClient unconfigured = DatadogApmClient.builder().url(server.url()).build();
+      unconfigured.close();
+
+      assertThatThrownBy(unconfigured::initTracing)
+          .isInstanceOf(CancelledException.class)
+          .hasMessage("initTracing: client is closed")
+          .satisfies(
+              e -> {
+                CancelledException ce = (CancelledException) e;
+                assertThat(ce.code()).isEqualTo(ErrorCode.CANCELLED);
+                assertThat(ce.retryable()).isFalse();
+              });
+      assertThatThrownBy(
+              () ->
+                  unconfigured.initTracing(
+                      TracingConfig.builder("never-started")
+                          .protocol(TracingConfig.Protocol.NATIVE)
+                          .build()))
+          .isInstanceOf(CancelledException.class)
+          .hasMessage("initTracing: client is closed")
+          .satisfies(
+              e -> {
+                CancelledException ce = (CancelledException) e;
+                assertThat(ce.code()).isEqualTo(ErrorCode.CANCELLED);
+                assertThat(ce.retryable()).isFalse();
+              });
+      assertThatThrownBy(unconfigured::spans)
+          .isInstanceOf(CancelledException.class)
+          .hasMessage("spans: client is closed")
+          .satisfies(
+              e -> {
+                CancelledException ce = (CancelledException) e;
+                assertThat(ce.code()).isEqualTo(ErrorCode.CANCELLED);
+                assertThat(ce.retryable()).isFalse();
+              });
+
+      // Closed client with full config where spans() and initTracing() were never called:
+      // nothing is started, no OTel global or log defaults are mutated, no HTTP requests are made.
+      DatadogApmClient configured =
+          DatadogApmClient.builder()
+              .url(server.url())
+              .otlpEndpoint(server.url())
+              .apiKey("k1")
+              .appKey("k2")
+              .serviceName("should-not-start")
+              .environment("prod")
+              .serviceVersion("9.9")
+              .build();
+      configured.close();
+
+      assertThatThrownBy(configured::initTracing)
+          .isInstanceOf(CancelledException.class)
+          .hasMessage("initTracing: client is closed");
+      assertThatThrownBy(
+              () ->
+                  configured.initTracing(
+                      TracingConfig.builder("should-not-start").setGlobal(true).build()))
+          .isInstanceOf(CancelledException.class)
+          .hasMessage("initTracing: client is closed");
+      assertThatThrownBy(configured::spans)
+          .isInstanceOf(CancelledException.class)
+          .hasMessage("spans: client is closed");
+
+      assertThat(GlobalOpenTelemetry.isSet()).isFalse();
+      assertThat(DatadogLogCorrelation.datadogLogFields())
+          .containsEntry("dd.service", "before-close")
+          .containsEntry("dd.env", "test")
+          .containsEntry("dd.version", "0.1");
+      assertThat(server.requests()).isEmpty();
+
+      // Late register() on a closed client closes the resource immediately without leaking it.
+      AtomicInteger lateClosed = new AtomicInteger();
+      assertThatThrownBy(() -> configured.register(lateClosed::incrementAndGet))
+          .isInstanceOf(CancelledException.class)
+          .hasMessage("register: client is closed")
+          .satisfies(
+              e -> {
+                CancelledException ce = (CancelledException) e;
+                assertThat(ce.code()).isEqualTo(ErrorCode.CANCELLED);
+                assertThat(ce.retryable()).isFalse();
+              });
+      assertThat(lateClosed).hasValue(1);
+      configured.close();
+      assertThat(lateClosed).hasValue(1);
+
+      // Even if the late resource throws during close(), CancelledException is raised.
+      assertThatThrownBy(
+              () ->
+                  configured.register(
+                      () -> {
+                        throw new IllegalStateException("close failure");
+                      }))
+          .isInstanceOf(CancelledException.class)
+          .hasMessage("register: client is closed");
+    } finally {
+      GlobalOpenTelemetry.resetForTest();
+      DatadogLogCorrelation.setDatadogLogDefaults(null, null, null);
+    }
   }
 
   @Test
