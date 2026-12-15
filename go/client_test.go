@@ -9,8 +9,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
 // newTestClient builds a client for url with fast retries; mutate adjusts the config.
@@ -361,6 +367,12 @@ func TestClientAgent(t *testing.T) {
 		if _, err := c.Ping(t.Context()); !errors.Is(err, ErrCancelled) {
 			t.Fatalf("after close: %v", err)
 		}
+		if _, err := c.InitTracing(t.Context(), TracingConfig{ServiceName: "svc", DisableSetGlobal: true}); !errors.Is(err, ErrCancelled) {
+			t.Fatalf("initTracing after close: %v", err)
+		}
+		if _, err := c.Spans(); !errors.Is(err, ErrCancelled) {
+			t.Fatalf("spans after close: %v", err)
+		}
 	})
 
 	t.Run("spans needs query credentials and is reused", func(t *testing.T) {
@@ -398,4 +410,275 @@ func TestClientAgent(t *testing.T) {
 func writeJSON(w http.ResponseWriter, v any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+type spySpanProcessor struct {
+	started  atomic.Bool
+	shutdown atomic.Bool
+}
+
+func (p *spySpanProcessor) OnStart(context.Context, sdktrace.ReadWriteSpan) { p.started.Store(true) }
+func (p *spySpanProcessor) OnEnd(sdktrace.ReadOnlySpan)                     {}
+func (p *spySpanProcessor) Shutdown(context.Context) error                  { p.shutdown.Store(true); return nil }
+func (p *spySpanProcessor) ForceFlush(context.Context) error                { return nil }
+
+func assertClosedError(t *testing.T, err error, operation string) {
+	t.Helper()
+	if err == nil {
+		t.Fatalf("%s: expected CANCELLED error, got nil", operation)
+	}
+	if !errors.Is(err, ErrCancelled) {
+		t.Fatalf("%s: expected ErrCancelled, got %v", operation, err)
+	}
+	if errors.Is(err, ErrConfig) {
+		t.Fatalf("%s: must not return ErrConfig when closed, got %v", operation, err)
+	}
+	var sdkErr *Error
+	if !errors.As(err, &sdkErr) || sdkErr.Code != ErrorCodeCancelled || sdkErr.Retryable {
+		t.Fatalf("%s: expected non-retryable *Error with CANCELLED, got %#v", operation, err)
+	}
+	want := operation + ": client is closed"
+	if err.Error() != want {
+		t.Fatalf("%s: got message %q, want %q", operation, err.Error(), want)
+	}
+}
+
+func TestClientClosedOperations(t *testing.T) {
+	ts := agentServer(t)
+
+	t.Run("initTracing and initTracingWithOptions fail with CANCELLED and do not touch globals", func(t *testing.T) {
+		prevTP := otel.GetTracerProvider()
+		prevProp := otel.GetTextMapPropagator()
+		prevDefaults := currentLogDefaults()
+
+		sentinelTP := sdktrace.NewTracerProvider()
+		sentinelProp := &struct{ propagation.TextMapPropagator }{propagation.TraceContext{}}
+		sentinelDefaults := DatadogLogFieldsOptions{Service: "sentinel-svc", Env: "sentinel-env", Version: "0.0.1"}
+
+		otel.SetTracerProvider(sentinelTP)
+		otel.SetTextMapPropagator(sentinelProp)
+		SetDatadogLogDefaults(sentinelDefaults)
+		t.Cleanup(func() {
+			otel.SetTracerProvider(prevTP)
+			otel.SetTextMapPropagator(prevProp)
+			SetDatadogLogDefaults(prevDefaults)
+			_ = sentinelTP.Shutdown(context.Background())
+		})
+
+		c := newTestClient(t, ts.URL, nil)
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+
+		// Valid config (DisableSetGlobal=false): must fail with CANCELLED and leave globals untouched.
+		if h, err := c.InitTracing(t.Context(), TracingConfig{
+			ServiceName:    "closed-svc",
+			Environment:    "prod",
+			ServiceVersion: "2.0.0",
+		}); h != nil {
+			t.Fatalf("expected nil handle, got %v", h)
+		} else {
+			assertClosedError(t, err, "initTracing")
+		}
+
+		// Invalid config (ProtocolNative would otherwise be ErrConfig): CANCELLED takes precedence.
+		if h, err := c.InitTracing(t.Context(), TracingConfig{Protocol: ProtocolNative}); h != nil {
+			t.Fatalf("expected nil handle, got %v", h)
+		} else {
+			assertClosedError(t, err, "initTracing")
+		}
+
+		spy := &spySpanProcessor{}
+		if h, err := c.InitTracingWithOptions(t.Context(), TracingConfig{
+			ServiceName:    "closed-svc",
+			Environment:    "prod",
+			ServiceVersion: "2.0.0",
+		}, InitTracingOptions{SpanProcessors: []sdktrace.SpanProcessor{spy}}); h != nil {
+			t.Fatalf("expected nil handle, got %v", h)
+		} else {
+			assertClosedError(t, err, "initTracing")
+		}
+
+		// Invalid config via InitTracingWithOptions: CANCELLED takes precedence over CONFIG.
+		if h, err := c.InitTracingWithOptions(t.Context(), TracingConfig{Protocol: ProtocolNative}, InitTracingOptions{}); h != nil {
+			t.Fatalf("expected nil handle, got %v", h)
+		} else {
+			assertClosedError(t, err, "initTracing")
+		}
+
+		if otel.GetTracerProvider() != sentinelTP {
+			t.Fatal("global tracer provider was mutated after Close")
+		}
+		if otel.GetTextMapPropagator() != sentinelProp {
+			t.Fatal("global text map propagator was mutated after Close")
+		}
+		if currentLogDefaults() != sentinelDefaults {
+			t.Fatalf("log defaults were mutated after Close: %+v", currentLogDefaults())
+		}
+		if spy.started.Load() || spy.shutdown.Load() {
+			t.Fatal("span processor must not be touched after Close")
+		}
+		c.mu.Lock()
+		handleCount := len(c.handles)
+		c.mu.Unlock()
+		if handleCount != 0 {
+			t.Fatalf("handles leaked after Close: %d", handleCount)
+		}
+	})
+
+	t.Run("spans fails with CANCELLED with and without query credentials", func(t *testing.T) {
+		// Without API/app keys: CANCELLED must take precedence over CONFIG.
+		noKeys := newTestClient(t, ts.URL, nil)
+		if err := noKeys.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if q, err := noKeys.Spans(); q != nil {
+			t.Fatalf("expected nil spans query, got %v", q)
+		} else {
+			assertClosedError(t, err, "spans")
+		}
+
+		// With API/app keys, never opened before Close: must not create a fresh query client.
+		withKeysUnopened := newTestClient(t, ts.URL, func(cfg *Config) {
+			cfg.APIKey = NewSecret("api-k1")
+			cfg.AppKey = NewSecret("app-k1")
+		})
+		if err := withKeysUnopened.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if q, err := withKeysUnopened.Spans(); q != nil {
+			t.Fatalf("expected nil spans query, got %v", q)
+		} else {
+			assertClosedError(t, err, "spans")
+		}
+		withKeysUnopened.mu.Lock()
+		leaked := withKeysUnopened.spans != nil
+		withKeysUnopened.mu.Unlock()
+		if leaked {
+			t.Fatal("spans query leaked into client after Close")
+		}
+
+		// With API/app keys, opened before Close: Close shuts down existing query and later Spans() fails.
+		withKeysOpened := newTestClient(t, ts.URL, func(cfg *Config) {
+			cfg.APIKey = NewSecret("api-k1")
+			cfg.AppKey = NewSecret("app-k1")
+		})
+		q1, err := withKeysOpened.Spans()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := withKeysOpened.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if q2, err := withKeysOpened.Spans(); q2 != nil {
+			t.Fatalf("expected nil spans query, got %v", q2)
+		} else {
+			assertClosedError(t, err, "spans")
+		}
+		if _, err := q1.Ping(t.Context()); !errors.Is(err, ErrCancelled) {
+			t.Fatalf("existing spans query must be closed by Client.Close: %v", err)
+		}
+	})
+
+	t.Run("registerHandle shuts down handle if Close raced", func(t *testing.T) {
+		c := newTestClient(t, ts.URL, nil)
+		if err := c.Close(); err != nil {
+			t.Fatal(err)
+		}
+		spy := &spySpanProcessor{}
+		h, err := InitTracingWithOptions(t.Context(), TracingConfig{
+			ServiceName:      "race-svc",
+			DisableSetGlobal: true,
+		}, InitTracingOptions{
+			IgnoreEnv:      true,
+			SpanProcessors: []sdktrace.SpanProcessor{spy},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertClosedError(t, c.registerHandle(h), "initTracing")
+		if !spy.shutdown.Load() {
+			t.Fatal("racing handle must be shut down immediately")
+		}
+		c.mu.Lock()
+		handleCount := len(c.handles)
+		c.mu.Unlock()
+		if handleCount != 0 {
+			t.Fatalf("racing handle leaked into c.handles: %d", handleCount)
+		}
+	})
+
+	t.Run("concurrent Close racing with InitTracingWithOptions and Spans", func(t *testing.T) {
+		prevDefaults := currentLogDefaults()
+		t.Cleanup(func() { SetDatadogLogDefaults(prevDefaults) })
+		for range 8 {
+			c := newTestClient(t, ts.URL, func(cfg *Config) {
+				cfg.APIKey = NewSecret("api-k1")
+				cfg.AppKey = NewSecret("app-k1")
+			})
+			spy := &spySpanProcessor{}
+			var (
+				wg         sync.WaitGroup
+				initHandle *DatadogTracingHandle
+				initErr    error
+				spansQ     *DatadogSpansQuery
+				spansErr   error
+				closeErr   error
+			)
+			start := make(chan struct{})
+			wg.Add(3)
+			go func() {
+				defer wg.Done()
+				<-start
+				initHandle, initErr = c.InitTracingWithOptions(t.Context(), TracingConfig{
+					ServiceName:      "race-svc",
+					DisableSetGlobal: true,
+				}, InitTracingOptions{SpanProcessors: []sdktrace.SpanProcessor{spy}})
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				spansQ, spansErr = c.Spans()
+			}()
+			go func() {
+				defer wg.Done()
+				<-start
+				closeErr = c.Close()
+			}()
+			close(start)
+			wg.Wait()
+
+			if closeErr != nil {
+				t.Fatalf("Close: %v", closeErr)
+			}
+			if initErr != nil {
+				assertClosedError(t, initErr, "initTracing")
+				if initHandle != nil {
+					t.Fatal("expected nil handle on error")
+				}
+			} else {
+				if initHandle == nil {
+					t.Fatal("expected non-nil handle on nil error")
+				}
+				if !spy.shutdown.Load() {
+					t.Fatal("handle returned before Close must be shut down by Close")
+				}
+			}
+			if spansErr != nil {
+				assertClosedError(t, spansErr, "spans")
+				if spansQ != nil {
+					t.Fatal("expected nil query on error")
+				}
+			} else if spansQ == nil {
+				t.Fatal("expected non-nil query on nil error")
+			}
+
+			c.mu.Lock()
+			if !c.closed || len(c.handles) != 0 || c.spans != nil {
+				c.mu.Unlock()
+				t.Fatalf("post-close state leaked: closed=%v handles=%d spans=%v", c.closed, len(c.handles), c.spans != nil)
+			}
+			c.mu.Unlock()
+		}
+	})
 }

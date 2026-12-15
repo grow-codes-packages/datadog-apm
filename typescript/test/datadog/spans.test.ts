@@ -537,8 +537,51 @@ describe("DatadogSpansQuery", () => {
   it("calls on a closed query client raise CANCELLED", async () => {
     const { q, s } = await setup([{ status: 200, body: {} }]);
     await q.close();
-    await expect(q.ping()).rejects.toMatchObject({ code: "CANCELLED" });
-    await expect(q.listServices()).rejects.toMatchObject({ code: "CANCELLED" });
+    await expect(q.ping()).rejects.toMatchObject({
+      code: "CANCELLED",
+      retryable: false,
+      message: "ping: client is closed",
+    });
+    await expect(q.listServices()).rejects.toMatchObject({
+      code: "CANCELLED",
+      retryable: false,
+      message: "listServices: client is closed",
+    });
+    await expect(q.searchSpansPage({ limit: 0 })).rejects.toMatchObject({
+      code: "CANCELLED",
+      retryable: false,
+      message: "searchSpans: client is closed",
+    });
+    await expect(q.searchSpans({ limit: 0 }).next()).rejects.toMatchObject({
+      code: "CANCELLED",
+      retryable: false,
+      message: "searchSpans: client is closed",
+    });
+    await expect(q.aggregateSpans([])).rejects.toMatchObject({
+      code: "CANCELLED",
+      retryable: false,
+      message: "aggregateSpans: client is closed",
+    });
+    await expect(q.getTrace("not-hex")).rejects.toMatchObject({
+      code: "CANCELLED",
+      retryable: false,
+      message: "getTrace: client is closed",
+    });
+    await expect(q.listOperations("web")).rejects.toMatchObject({
+      code: "CANCELLED",
+      retryable: false,
+      message: "listOperations: client is closed",
+    });
+    await expect(q.searchTraces({})).rejects.toMatchObject({
+      code: "CANCELLED",
+      retryable: false,
+      message: "searchTraces: client is closed",
+    });
+    await expect(q.waitForTrace("not-hex")).rejects.toMatchObject({
+      code: "CANCELLED",
+      retryable: false,
+      message: "waitForTrace: client is closed",
+    });
     expect(s.requests).toHaveLength(0);
   });
 

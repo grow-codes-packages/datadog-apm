@@ -1,7 +1,9 @@
 import { readFileSync } from "node:fs";
 import { inspect } from "node:util";
-import { afterEach, describe, expect, it } from "vitest";
+import { trace } from "@opentelemetry/api";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  CancelledError,
   ConfigError,
   DatadogApmClient,
   DatadogApmConfig,
@@ -10,8 +12,10 @@ import {
   REDACTED,
   RetryPolicy,
   Secret,
+  datadogLogFields,
   otlpTracesUrl,
   parseDatadogTags,
+  setDatadogLogDefaults,
 } from "../src/index.js";
 import { type MockServer, closedPort, startServer } from "./helpers/server.js";
 
@@ -361,6 +365,137 @@ describe("DatadogApmClient", () => {
     await expect(client.agentInfo()).rejects.toMatchObject({ code: "CANCELLED" });
     await expect(client.serverVersion()).rejects.toMatchObject({ code: "CANCELLED" });
     await expect(client.health()).rejects.toMatchObject({ code: "CANCELLED" });
+  });
+
+  it("initTracing on a closed client fails with CANCELLED without mutating globals or starting resources", async () => {
+    const client = new DatadogApmClient({ serviceName: "closed-tracing" });
+    await client.close();
+
+    setDatadogLogDefaults({ service: "kept-service", env: "kept-env" });
+    const providerBefore = trace.getTracerProvider();
+    const propagatorFactory = vi.fn();
+    try {
+      const expectClosed = (fn: () => unknown) => {
+        let thrown: unknown;
+        try {
+          fn();
+        } catch (err) {
+          thrown = err;
+        }
+        expect(thrown).toBeInstanceOf(CancelledError);
+        expect(thrown).toMatchObject({
+          code: "CANCELLED",
+          retryable: false,
+          message: "initTracing: client is closed",
+        });
+      };
+
+      expectClosed(() =>
+        client.initTracing(
+          { serviceName: "after-close", setGlobal: true, propagators: ["custom"] },
+          { propagators: { custom: propagatorFactory } },
+        ),
+      );
+      // Closed check must take precedence over invalid tracing config (never ConfigError).
+      expectClosed(() => client.initTracing({ protocol: "native" as never }));
+
+      expect(propagatorFactory).not.toHaveBeenCalled();
+      expect(trace.getTracerProvider()).toBe(providerBefore);
+      expect(datadogLogFields()).toMatchObject({
+        "dd.service": "kept-service",
+        "dd.env": "kept-env",
+      });
+    } finally {
+      setDatadogLogDefaults({});
+    }
+  });
+
+  it("spans on a closed client fails with CANCELLED before key validation or construction", async () => {
+    const expectClosedSpans = (client: DatadogApmClient) => {
+      let thrown: unknown;
+      try {
+        expect(client.spans).toBeUndefined();
+      } catch (err) {
+        thrown = err;
+      }
+      expect(thrown).toBeInstanceOf(CancelledError);
+      expect(thrown).toMatchObject({
+        code: "CANCELLED",
+        retryable: false,
+        message: "spans: client is closed",
+      });
+    };
+
+    // Without API/app keys: closed check must take precedence over ConfigError.
+    const noKeys = new DatadogApmClient();
+    await noKeys.close();
+    expectClosedSpans(noKeys);
+
+    // With API/app keys, spans never previously created: must not construct a fresh open query client.
+    const withKeysFresh = new DatadogApmClient({ apiKey: "api-key-1", appKey: "app-key-1" });
+    await withKeysFresh.close();
+    expectClosedSpans(withKeysFresh);
+
+    // With API/app keys, spans previously obtained: closing closes the saved handle too, and
+    // accessing client.spans again throws CANCELLED.
+    const withKeysCached = new DatadogApmClient({ apiKey: "api-key-1", appKey: "app-key-1" });
+    const savedSpans = withKeysCached.spans;
+    await withKeysCached.close();
+    expectClosedSpans(withKeysCached);
+    await expect(savedSpans.ping()).rejects.toMatchObject({
+      code: "CANCELLED",
+      retryable: false,
+      message: "ping: client is closed",
+    });
+  });
+
+  it("enforces closed state immediately while close() is in flight", async () => {
+    let releaseShutdown!: () => void;
+    const shutdownGate = new Promise<void>((resolve) => {
+      releaseShutdown = resolve;
+    });
+    const client = new DatadogApmClient({
+      apiKey: "api-key-1",
+      appKey: "app-key-1",
+      serviceName: "inflight-close",
+    });
+    client.initTracing(
+      { setGlobal: false, protocol: "grpc" },
+      {
+        spanProcessors: [
+          {
+            onStart() {},
+            onEnd() {},
+            forceFlush: () => Promise.resolve(),
+            shutdown: () => shutdownGate,
+          },
+        ],
+      },
+    );
+
+    const closing = client.close();
+    expect(client.transport.closed).toBe(false);
+    expect(() => client.initTracing({ setGlobal: false })).toThrow(
+      new CancelledError("initTracing: client is closed"),
+    );
+    expect(() => client.spans).toThrow(new CancelledError("spans: client is closed"));
+    await expect(client.ping()).rejects.toMatchObject({
+      code: "CANCELLED",
+      message: "ping: client is closed",
+    });
+
+    releaseShutdown();
+    await closing;
+    expect(client.transport.closed).toBe(true);
+  });
+
+  it("enforces closed state when the underlying transport is closed directly", async () => {
+    const client = new DatadogApmClient({ apiKey: "api-key-1", appKey: "app-key-1" });
+    await client.transport.close();
+    expect(() => client.spans).toThrow(new CancelledError("spans: client is closed"));
+    expect(() => client.initTracing({ setGlobal: false })).toThrow(
+      new CancelledError("initTracing: client is closed"),
+    );
   });
 
   it("spans needs query credentials and is reused", async () => {

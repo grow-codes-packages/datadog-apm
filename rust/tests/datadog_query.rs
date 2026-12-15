@@ -637,6 +637,38 @@ async fn list_services_search_traces_and_dependencies() {
         q.list_services().await.unwrap_err().code(),
         ErrorCode::Cancelled
     );
+    let err = q
+        .search_spans_page(&SearchSpansOptions::default().limit(0))
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Cancelled);
+    assert!(err.message().contains("searchSpans"), "{err}");
+    assert!(err.message().contains("client is closed"), "{err}");
+    let err = q
+        .aggregate_spans(&[], &[], &Default::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Cancelled);
+    assert!(err.message().contains("aggregateSpans"), "{err}");
+    assert!(err.message().contains("client is closed"), "{err}");
+    let err = q.get_trace("not-hex").await.unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Cancelled);
+    assert!(err.message().contains("getTrace"), "{err}");
+    assert!(err.message().contains("client is closed"), "{err}");
+    let err = q
+        .get_dependencies(DependencyOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Cancelled);
+    assert!(err.message().contains("traces.getDependencies"), "{err}");
+    assert!(err.message().contains("client is closed"), "{err}");
+    let err = q
+        .wait_for_trace("not-hex", WaitForTraceOptions::default())
+        .await
+        .unwrap_err();
+    assert_eq!(err.code(), ErrorCode::Cancelled);
+    assert!(err.message().contains("traces.waitForTrace"), "{err}");
+    assert!(err.message().contains("client is closed"), "{err}");
 }
 
 #[tokio::test]

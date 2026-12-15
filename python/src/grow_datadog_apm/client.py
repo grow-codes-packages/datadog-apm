@@ -77,6 +77,7 @@ _INFO = Request("GET", "/info", operation="agent_info")
 _HEALTH = Request("GET", "/info", operation="health", max_retries=0)
 _PING = Request("GET", "/info", operation="ping")
 _INIT_TRACING = "datadog-apm.init_tracing"
+_SPANS = "datadog-apm.spans"
 
 
 def _info_from_response(resp: Response) -> AgentInfo:
@@ -162,9 +163,11 @@ class DatadogApmClient:
     def spans(self) -> DatadogSpansQuery:
         """The SaaS spans query API (created on first use, closed by :meth:`close`).
 
-        Raises :class:`ConfigError` when ``api_key`` or ``app_key`` is missing.
+        Raises :class:`CancelledError` once the client is closed (SPEC 2.4: never ``CONFIG``,
+        nothing is started), and :class:`ConfigError` when ``api_key`` or ``app_key`` is missing.
         """
         with self._lock:
+            self._ensure_open(_SPANS)
             if self._spans is None:
                 self._spans = DatadogSpansQuery(self.config, http_transport=self._http_transport)
             return self._spans
@@ -234,13 +237,14 @@ class DatadogApmClient:
         if self._closed:
             raise CancelledError(f"{operation}: client is closed")
 
-    def _take(self) -> tuple[list[DatadogTracingHandle], Any] | None:
+    def _take(self) -> tuple[list[DatadogTracingHandle], DatadogSpansQuery | None] | None:
         with self._lock:
             if self._closed:
                 return None
             self._closed = True
             handles, self._handles = self._handles, []
-            return handles, self._spans
+            spans, self._spans = self._spans, None
+            return handles, spans
 
     def close(self) -> None:
         """Flush and shut down every tracing handle started with :meth:`init_tracing`, close the
@@ -312,7 +316,13 @@ class AsyncDatadogApmClient:
 
     @property
     def spans(self) -> AsyncDatadogSpansQuery:
-        """The async SaaS spans query API (created on first use, closed by :meth:`aclose`)."""
+        """The async SaaS spans query API (created on first use, closed by :meth:`aclose`).
+
+        Raises :class:`CancelledError` once the client is closed (SPEC 2.4: never ``CONFIG``,
+        nothing is started), and :class:`ConfigError` when ``api_key`` or ``app_key`` is missing.
+        """
+        if self._closed:
+            raise CancelledError(f"{_SPANS}: client is closed")
         if self._spans is None:
             self._spans = AsyncDatadogSpansQuery(self.config, http_transport=self._http_transport)
         return self._spans
@@ -366,12 +376,13 @@ class AsyncDatadogApmClient:
             return
         self._closed = True
         handles, self._handles = self._handles, []
+        spans, self._spans = self._spans, None
         try:
             for handle in handles:
                 await asyncio.to_thread(handle.shutdown)
         finally:
-            if self._spans is not None:
-                await self._spans.aclose()
+            if spans is not None:
+                await spans.aclose()
             self._resources.stop_all()
             await self._transport.aclose()
 
