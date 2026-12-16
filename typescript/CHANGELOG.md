@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.2.1](https://github.com/grow-codes-packages/datadog-apm/compare/typescript-v0.2.0...typescript-v0.2.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* fail initTracing and spans accessor with CANCELLED on closed client (GRO-1479) ([#35](https://github.com/grow-codes-packages/datadog-apm/issues/35)) ([349b1ff](https://github.com/grow-codes-packages/datadog-apm/commit/349b1ffb45b2d6581917888eaa80a51e3a06a34a))
+
+
+### Dependencies
+
+* **typescript:** Bump cross-spawn from 7.0.6 to 7.1.2 in /typescript ([#27](https://github.com/grow-codes-packages/datadog-apm/issues/27)) ([9917bbc](https://github.com/grow-codes-packages/datadog-apm/commit/9917bbc87910353427fcb44e2cc417ad57f45f17))
+* **typescript:** Bump the typescript group across 1 directory with 5 updates ([#26](https://github.com/grow-codes-packages/datadog-apm/issues/26)) ([fed3054](https://github.com/grow-codes-packages/datadog-apm/commit/fed3054a79fe801f7b84f24de54a15bd98360519))
+
 ## [0.2.0](https://github.com/grow-codes-packages/datadog-apm/compare/typescript-v0.1.1...typescript-v0.2.0) (2026-11-20)
 
 
