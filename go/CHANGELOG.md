@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/grow-codes-packages/datadog-apm/compare/go/v0.2.0...go/v0.2.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* fail initTracing and spans accessor with CANCELLED on closed client (GRO-1479) ([#35](https://github.com/grow-codes-packages/datadog-apm/issues/35)) ([349b1ff](https://github.com/grow-codes-packages/datadog-apm/commit/349b1ffb45b2d6581917888eaa80a51e3a06a34a))
+
 ## [0.2.0](https://github.com/grow-codes-packages/datadog-apm/compare/go/v0.1.2...go/v0.2.0) (2026-11-20)
 
 
